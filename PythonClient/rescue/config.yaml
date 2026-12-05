@@ -62,7 +62,9 @@ search:
                                 #   between branches now and then before the third frame)
 
 confirm:
-  min_person_px: 40             # approach and zoom until a person is this big
+  min_person_px: 20             # approach and zoom until a person is this big, about their size in the
+                                #   search (19.8 px at the near edge). At 40 a person seen from above was
+                                #   missed in every frame, and found at 0.78 in the same frame shrunk to a third
   min_altitude: 17              # never descend below this while confirming: the tree tops here
                                 #   reach ~15 m (at 12 m the drone clipped them)
   min_fov_deg: 10               # the camera can zoom in to this horizontal field of view
