@@ -9,6 +9,7 @@ With Play running in Unreal:
 Without AirSim, on a saved image:
 
     python detect_once.py --image bottom.png
+    python detect_once.py --image frame.jpg --conf 0.05 --scale 0.5   # weak boxes too, image at half size
 
 The image with boxes drawn is saved in output/. --target takes the actor's
 name or tag as AirSim sees it (give the actor a tag in Details > Actor > Tags).
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 from detector import PersonDetector, draw
 from survey_plan import DEFAULT_CONFIG, load_config, plan_survey
@@ -39,9 +41,15 @@ def main():
     parser.add_argument("--tilt", type=float, default=90,
                         help="camera angle below the horizon in degrees: 90 = straight down (default), 45 = diagonal")
     parser.add_argument("--all-classes", action="store_true", help="also show vehicles")
+    parser.add_argument("--conf", type=float, help="report boxes down to this confidence (default: detector.conf_threshold)")
+    parser.add_argument("--scale", type=float, default=1.0,
+                        help="resize the image by this factor first: shows whether a person is missed for being "
+                             "bigger or smaller than the detector was trained on")
     args = parser.parse_args()
 
     cfg = load_config(DEFAULT_CONFIG)
+    if args.conf is not None:
+        cfg["detector"]["conf_threshold"] = args.conf
     detector = PersonDetector(cfg["detector"])
     print(f"detector on {detector.device}: {detector.seconds_per_tile:.2f} s per tile")
     classes = None if not args.all_classes else [0, 1]
@@ -51,6 +59,17 @@ def main():
         if image is None:
             sys.exit(f"can't read {args.image}")
         name = Path(args.image).stem
+        if args.scale != 1.0:
+            # On a canvas of the original size: the tiles, and so the detector's own scaling, stay
+            # the same (a smaller image alone was cut into smaller tiles and blown up again).
+            h, w = image.shape[:2]
+            small = cv2.resize(image, None, fx=args.scale, fy=args.scale, interpolation=cv2.INTER_AREA)
+            canvas = np.full_like(image, 114) if args.scale < 1 else small
+            if args.scale < 1:
+                y, x = (h - small.shape[0]) // 2, (w - small.shape[1]) // 2
+                canvas[y:y + small.shape[0], x:x + small.shape[1]] = small
+            image = canvas
+            name += f"_x{args.scale:g}"
     else:
         altitude = args.altitude or plan_survey(cfg).altitude
         image = TestFlight(cfg).capture(args.target, altitude, args.tilt)
