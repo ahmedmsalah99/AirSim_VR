@@ -547,8 +547,14 @@ class Mission:
         lowest_z = self.ground_z - conf["min_altitude"]
         seen_from = cand.viewpoint if cand.viewpoint is not None else stop
         point, heading, tilt = confirm_viewpoint(seen_from, cand.seen_at, distance, lowest_z)
+        if not conf.get("approach", True):
+            # Look from exactly where the person was seen best, at the search height, unzoomed:
+            # the view the detector already found them in. (Closer, steeper and zoomed, a person
+            # between two trees scored 0.06 or nothing, at every size the frame was scaled to.)
+            point = np.asarray(seen_from, float)
         range_m = float(np.linalg.norm(point - cand.seen_at))
-        fov = min(cam["hfov_deg"], max(conf["min_fov_deg"], fov_for_pixels(cam, det, range_m, conf["min_person_px"])))
+        fov = cam["hfov_deg"] if not conf.get("approach", True) else \
+            min(cam["hfov_deg"], max(conf["min_fov_deg"], fov_for_pixels(cam, det, range_m, conf["min_person_px"])))
         moves = np.linalg.norm(point - stop) > ARRIVE_RADIUS
         if not moves:
             point = stop
@@ -556,7 +562,8 @@ class Mission:
                  + f": line of sight {tilt:.0f} deg down"
                  + (f" (where it was seen best, {np.linalg.norm(seen_from[:2] - stop[:2]):.0f} m from here)"
                     if np.linalg.norm(seen_from[:2] - stop[:2]) > ARRIVE_RADIUS else "") + ", "
-                 + (f"approaching to {range_m:.1f} m from it, {self.ground_z - point[2]:.1f} m up"
+                 + (f"{'approaching' if conf.get('approach', True) else 'moving back'} to {range_m:.1f} m from it, "
+                    f"{self.ground_z - point[2]:.1f} m up"
                     if moves else f"staying at {range_m:.1f} m from it")
                  + (f", zooming to {fov:.0f} deg" if fov < cam["hfov_deg"] else ""))
 

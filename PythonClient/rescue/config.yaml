@@ -63,7 +63,11 @@ search:
                                 #   between branches now and then before the third frame)
 
 confirm:
-  min_person_px: 20             # approach and zoom until a person is this big, about their size in the
+  approach: false               # false: confirm from exactly where the person was seen best (search
+                                #   height, no zoom), the view the detector found them in. true: approach
+                                #   and zoom as below (a person between trees, seen closer and steeper,
+                                #   scored 0.06 or nothing however the frame was scaled)
+  min_person_px: 20             # with approach: approach and zoom until a person is this big, about their size in the
                                 #   search (19.8 px at the near edge). At 40 a person seen from above was
                                 #   missed in every frame, and found at 0.78 in the same frame shrunk to a third
   min_altitude: 17              # never descend below this while confirming: the tree tops here

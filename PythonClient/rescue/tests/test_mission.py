@@ -193,6 +193,7 @@ def test_mission_without_detection_flies_every_lane_and_lands(mission):
 def test_person_is_confirmed_published_once_and_the_lane_resumes(mission):
     mod, cfg = mission
     from survey_plan import plan_survey
+    cfg["confirm"]["approach"] = True   # approach and zoom (the default confirms from where it was seen)
     plan = plan_survey(cfg)
     m = mod.Mission(cfg, plan, detect=True)
     m.run()
@@ -600,3 +601,18 @@ def test_a_lane_that_ends_short_of_its_end_is_done_without_waiting(mission, caps
         mod.airsim.MultirotorClient = one_drone(FakeClient)
     assert "took too long" not in capsys.readouterr().out
     assert np.linalg.norm(m.client.pos[:2] - target[:2]) == pytest.approx(4.0, abs=0.1)
+
+
+def test_by_default_a_person_is_confirmed_from_where_it_was_seen_best_unzoomed(mission, capsys):
+    mod, cfg = mission
+    from survey_plan import plan_survey
+    assert cfg["confirm"]["approach"] is False
+    plan = plan_survey(cfg)
+    m = mod.Mission(cfg, plan, detect=True)
+    m.run()
+
+    assert len(PUBLISHED) == 1
+    assert all(f == cfg["camera"]["hfov_deg"] for f in m.camera.fovs)   # never zoomed
+    confirm_moves = [p for p, v in m.client.moves if v == cfg["confirm"]["speed"]]
+    assert all(p[2] == pytest.approx(GROUND_Z - plan.altitude) for p in confirm_moves)  # at search height
+    assert "approaching" not in capsys.readouterr().out
