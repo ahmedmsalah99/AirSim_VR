@@ -89,7 +89,7 @@ class FakeCamera:
 
     def grab(self, with_depth=False):
         self.depth_grabs += with_depth
-        return types.SimpleNamespace(image=None)
+        return types.SimpleNamespace(image=None, pos=self.client.pos.copy())
 
     def ground_point(self, frame, u, v, ground_z):
         return PERSON.copy()
@@ -525,9 +525,50 @@ def test_a_sighting_is_forgotten_after_a_long_gap(mission, monkeypatch):
     m = mod.Mission(cfg, plan_survey(cfg), detect=True)
     m.ground_z = GROUND_Z
     person = [types.SimpleNamespace(center=(640, 400), y2=420, confidence=0.8)]
-    seen = iter([person, person] + [[]] * (mod.SIGHTING_GAP_FRAMES + 1) + [person])
+    gap = cfg["search"]["sighting_gap_frames"]
+    seen = iter([person, person] + [[]] * (gap + 1) + [person])
     monkeypatch.setattr(FakeDetector, "detect", lambda self, image: next(seen))
-    assert all(m.scan() is None for _ in range(mod.SIGHTING_GAP_FRAMES + 4))  # the count started over
+    assert all(m.scan() is None for _ in range(gap + 4))  # the count started over
+
+
+def test_a_person_seen_now_and_then_between_branches_still_becomes_a_candidate(mission, monkeypatch):
+    mod, cfg = mission
+    from survey_plan import plan_survey
+    m = mod.Mission(cfg, plan_survey(cfg), detect=True)
+    m.ground_z = GROUND_Z
+    person = [types.SimpleNamespace(center=(640, 400), y2=420, confidence=0.8)]
+    seen = iter(([person] + [[]] * 6) * 2 + [person])  # one frame in seven
+    monkeypatch.setattr(FakeDetector, "detect", lambda self, image: next(seen))
+    results = [m.scan() for _ in range(15)]
+    assert all(r is None for r in results[:-1]) and results[-1] is not None
+
+
+def test_confirmation_looks_along_the_line_the_person_was_seen_best_from(mission, monkeypatch, capsys):
+    mod, cfg = mission
+    from survey_plan import plan_survey
+    m = mod.Mission(cfg, plan_survey(cfg), detect=True)
+    m.ground_z = GROUND_Z
+    up = GROUND_Z - 20
+    confs = iter([0.5, 0.9, 0.6])
+    best_from = None
+
+    def detect(self, image):
+        return [types.SimpleNamespace(center=(640, 400), y2=420, confidence=next(confs))]
+    monkeypatch.setattr(FakeDetector, "detect", detect)
+    # Flying towards the person: 30, 20 and 12 m short of them, 20 m up; the best frame is the 2nd.
+    for i, back in enumerate([30.0, 20.0, 12.0]):
+        m.client.pos = np.array([PERSON[0] - back, PERSON[1], up])
+        if i == 1:
+            best_from = m.client.pos.copy()
+        cand = m.scan()
+    assert cand is not None and cand.viewpoint == pytest.approx(best_from)
+
+    monkeypatch.setattr(FakeDetector, "detect", lambda self, image: [
+        types.SimpleNamespace(center=(640, 400), y2=420, confidence=0.8)])
+    m.confirm(cand)
+    tilt = m.camera.tilts[0]
+    assert tilt == pytest.approx(np.degrees(np.arctan2(20, 20)), abs=0.5)  # 45 deg, not 59 from 12 m short
+    assert "seen best" in capsys.readouterr().out
 
 
 class StopsShort(FakeClient):

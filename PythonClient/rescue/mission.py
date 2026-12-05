@@ -57,7 +57,7 @@ REPORT_EVERY_S = 5  # how often the search logs what it has been detecting
 STILL_SPEED = 0.3   # m/s
 LOOKAHEAD_PER_SPEED = 0.6  # AirSim's auto lookahead: 4.8 m at 8 m/s, 0.9 m at 1.5 m/s
 MIN_MOVE_SPEED = 1.0
-SIGHTING_GAP_FRAMES = 5  # a sighting not detected again within this many search frames is forgotten
+SIGHTING_GAP_FRAMES = 15  # default for search.sighting_gap_frames
 MOVE_MARGIN_S = 15  # extra time a move gets beyond distance / speed before it's given up
 LANE_COLOR = [0.0, 1.0, 0.2, 1.0]
 AREA_COLOR = [1.0, 0.6, 0.0, 1.0]
@@ -78,6 +78,9 @@ class Candidate:
     frames: int = 0
     attempts: int = 0
     last_stop: np.ndarray = None    # where the drone left its lane for the last attempt
+    viewpoint: np.ndarray = None    # where the camera was when it saw the person best: confirmed from
+                                    #   that line of sight (by the time a candidate starts, the drone
+                                    #   can be nearly above them, looking down through the trees)
     events: list = field(default_factory=list)
 
 
@@ -88,6 +91,7 @@ class Sighting:
     confidence: float  # the best so far
     frames: int
     last_frame: int
+    viewpoint: np.ndarray  # the camera position of the best frame so far
 
 
 class Mission:
@@ -454,6 +458,7 @@ class Mission:
             if near is not None:
                 if self.can_retry(near):
                     near.seen_at = feet
+                    near.viewpoint = frame.pos
                     w = self.to_world(feet)
                     self.log(f"candidate {near.id} (rejected before) seen again at x={w[0]:.1f} y={w[1]:.1f} "
                              f"from a new viewpoint; trying again")
@@ -461,12 +466,13 @@ class Mission:
                     return near
                 self.scans["already known"] = self.scans.get("already known", 0) + 1
                 continue
-            sighting = self.sight(feet, det.confidence)
+            sighting = self.sight(feet, det.confidence, frame.pos)
             if sighting.frames < self.cfg["search"]["frames_to_confirm"]:
                 self.scans["new, waiting for more frames"] = self.scans.get("new, waiting for more frames", 0) + 1
                 continue
             self.sightings.remove(sighting)
-            cand = Candidate(len(self.candidates) + 1, np.median(sighting.positions, axis=0), sighting.confidence)
+            cand = Candidate(len(self.candidates) + 1, np.median(sighting.positions, axis=0), sighting.confidence,
+                             viewpoint=sighting.viewpoint)
             self.candidates.append(cand)
             w = self.to_world(cand.seen_at)
             self.log(f"candidate {cand.id} at x={w[0]:.1f} y={w[1]:.1f} (seen in {sighting.frames} frames, "
@@ -475,21 +481,24 @@ class Mission:
             return cand
         return None
 
-    def sight(self, feet, confidence):
+    def sight(self, feet, confidence, viewpoint):
         """Count a new person's detection towards the search frames_to_confirm: added to the
         sighting within merge_radius that this frame hasn't counted yet, or a new sighting.
-        Sightings not seen for SIGHTING_GAP_FRAMES frames are forgotten (a false detection
-        doesn't build up over a whole lane)."""
-        self.sightings = [s for s in self.sightings if self.frame_no - s.last_frame <= SIGHTING_GAP_FRAMES]
+        Sightings not seen for search.sighting_gap_frames frames are forgotten (a false detection
+        doesn't build up over a whole lane). A person between branches shows in a frame now and
+        then: 5 frames forgot them before the third."""
+        gap = self.cfg["search"].get("sighting_gap_frames", SIGHTING_GAP_FRAMES)
+        self.sightings = [s for s in self.sightings if self.frame_no - s.last_frame <= gap]
         r = self.cfg["confirm"]["merge_radius"]
         for s in self.sightings:
             if s.last_frame != self.frame_no and np.linalg.norm(np.median(s.positions, axis=0)[:2] - feet[:2]) < r:
                 s.positions.append(feet)
                 s.frames += 1
                 s.last_frame = self.frame_no
-                s.confidence = max(s.confidence, confidence)
+                if confidence > s.confidence:
+                    s.confidence, s.viewpoint = confidence, viewpoint
                 return s
-        s = Sighting([feet], confidence, 1, self.frame_no)
+        s = Sighting([feet], confidence, 1, self.frame_no, viewpoint)
         self.sightings.append(s)
         return s
 
@@ -530,18 +539,23 @@ class Mission:
 
         # Descend along the line of sight towards the distance where the person is min_person_px,
         # but never below min_altitude: there's no obstacle map, and trees and roofs stand around
-        # people. Zooming the camera makes up the rest.
+        # people. Zooming the camera makes up the rest. The line of sight is the one the person
+        # was seen best along, not the one from where the drone stopped: it flew on until the
+        # last sighting frame, and from nearly above them the trees hide them.
         cam, det = self.cfg["camera"], self.cfg["detector"]
         distance = det["person_size_m"] * focal_px(cam) * detector_scale(cam, det) / conf["min_person_px"]
         lowest_z = self.ground_z - conf["min_altitude"]
-        point, heading, tilt = confirm_viewpoint(stop, cand.seen_at, distance, lowest_z)
+        seen_from = cand.viewpoint if cand.viewpoint is not None else stop
+        point, heading, tilt = confirm_viewpoint(seen_from, cand.seen_at, distance, lowest_z)
         range_m = float(np.linalg.norm(point - cand.seen_at))
         fov = min(cam["hfov_deg"], max(conf["min_fov_deg"], fov_for_pixels(cam, det, range_m, conf["min_person_px"])))
         moves = np.linalg.norm(point - stop) > ARRIVE_RADIUS
         if not moves:
             point = stop
         self.log(f"confirming {cand.id}" + (f" (attempt {cand.attempts})" if cand.attempts > 1 else "")
-                 + f": line of sight {tilt:.0f} deg down, "
+                 + f": line of sight {tilt:.0f} deg down"
+                 + (f" (where it was seen best, {np.linalg.norm(seen_from[:2] - stop[:2]):.0f} m from here)"
+                    if np.linalg.norm(seen_from[:2] - stop[:2]) > ARRIVE_RADIUS else "") + ", "
                  + (f"approaching to {range_m:.1f} m from it, {self.ground_z - point[2]:.1f} m up"
                     if moves else f"staying at {range_m:.1f} m from it")
                  + (f", zooming to {fov:.0f} deg" if fov < cam["hfov_deg"] else ""))
