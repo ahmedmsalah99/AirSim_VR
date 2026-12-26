@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "memonix": {
+      "type": "http",
+      "url": "https://memonix.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MEMONIX_TOKEN:-}"
+      }
+    }
+  }
+}
